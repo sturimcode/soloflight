@@ -11,8 +11,7 @@ Since the models run on your own Mac, it's free and there's no limit on how much
 <p align="center"><sub>Needs an Apple silicon Mac with 16 GB of memory, 4.5 GB of free space and macOS 26 or later. <a href="#install">How to install it</a></sub></p>
 
 <p align="center"><img src="demo.gif" width="760" alt="A folder with trip files is open. The packing list opens in TextEdit and swimming goggles appears as a new line. A moment later the line changes to two pairs of swimming goggles."></p>
-<p align="center">What was said: "Open the packing list and add swimming goggles because I always forget those." A few seconds later: "Actually, make that two pairs."<br>
-<sub>Recorded in real time and in one take, on an M1 Pro MacBook Pro with Wi-Fi off</sub></p>
+<p align="center"><sub>Recorded in real time and in one take, on an M1 Pro MacBook Pro with Wi-Fi off</sub></p>
 
 ## Things you can say
 
