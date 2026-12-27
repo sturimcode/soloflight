@@ -1,0 +1,43 @@
+name: It crashed
+description: The app was suddenly gone, or it stopped answering.
+body:
+  - type: textarea
+    id: before
+    attributes:
+      label: What were you doing when it happened?
+      description: What you said last, which app was in front, and whether it happens every time.
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        ### The crash report
+        When an app crashes, macOS writes a report about it and keeps it on your Mac. It shows where in the app it happened, and that is mostly what it takes to fix it.
+
+        1. In Finder, choose **Go > Go to Folder…**, paste `~/Library/Logs/DiagnosticReports` and press Return.
+        2. Find the newest file whose name begins with `Soloflight` and ends in `.ips`.
+        3. Control-click it and choose **Compress**, because GitHub doesn't take `.ips` files as they are.
+        4. Drag the new `.zip` file into the box below.
+
+        It's a text file. You can open it in TextEdit and read it before you attach it, because everybody can download it from here. If there is no such file, leave the box empty.
+  - type: upload
+    id: report
+    attributes:
+      label: Crash report
+    validations:
+      required: false
+      accept: ".zip,.txt"
+  - type: input
+    id: versions
+    attributes:
+      label: App and macOS
+      description: Click the app's symbol in the menu bar and choose About. The version of macOS is under Apple menu > About This Mac.
+      placeholder: Soloflight 1.0, macOS 26.2
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Your Mac
+      description: The chip and how much memory it has, also under About This Mac.
+      placeholder: Apple M4, 16 GB

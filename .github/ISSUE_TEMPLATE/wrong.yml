@@ -1,0 +1,53 @@
+name: It did the wrong thing
+description: It pressed the wrong button, couldn't find something, or did nothing at all.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The quickest way is from the app: click its symbol in the menu bar and choose **Report a Problem…**. It fills in this form for you, and you only write what should have happened.
+
+        Everybody can read what you post here. Please take out names, addresses and anything else that should stay between you and your Mac.
+  - type: textarea
+    id: said
+    attributes:
+      label: What you said or typed
+      placeholder: Reply to the newest message
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What it did
+      description: Which app was in front, and what happened there?
+      placeholder: In Mail, it opened the newest message, but it didn't press Reply.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should have happened
+      description: You can drop a screenshot in here. Look at what else is on it first.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: App and macOS
+      description: Click the app's symbol in the menu bar and choose About. The version of macOS is under Apple menu > About This Mac.
+      placeholder: Soloflight 1.0, macOS 26.2
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Your Mac
+      description: The chip and how much memory it has, also under About This Mac.
+      placeholder: Apple M4, 16 GB
+  - type: textarea
+    id: lines
+    attributes:
+      label: Technical lines
+      description: Only the app can fill these in. They show what it heard, what it considered and how long that took.
+      render: text

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A security problem
+    url: https://github.com/sturimcode/soloflight/security/advisories/new
+    about: Please don't write about it in an issue, because everybody can read those. This way it only reaches me.

@@ -1,0 +1,8 @@
+{
+  "what": "For how many of our test requests each version picks the right next step. A new version is one more line here.",
+  "points": [
+    { "version": "first prototype", "date": "2026-12-22", "right": 165, "new": "It can click the button you name, as long as it’s in the window in front of you.", "say": "Turn on the lamp" },
+    { "version": "0.1", "date": "2026-12-24", "right": 261, "new": "It can do several things in a row, change one word in a text, and keep up when you change your mind.", "say": "In the letter, change oak to pine" },
+    { "version": "1.0", "date": "2026-12-26", "right": 284, "new": "It can find things in other apps, files and websites, and answer questions about what’s on your screen.", "say": "Who was I supposed to ask about the lighthouse book?" }
+  ]
+}

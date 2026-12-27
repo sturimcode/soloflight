@@ -1,0 +1,4 @@
+module CSandbox [system] {
+    header "shim.h"
+    export *
+}

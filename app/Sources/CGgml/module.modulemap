@@ -1,0 +1,5 @@
+// Empty on purpose: it only tells the compiler where the ggml headers are, which llama.h needs.
+module CGgml [system] {
+    header "shim.h"
+    export *
+}
