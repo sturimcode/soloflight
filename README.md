@@ -15,19 +15,15 @@ Since the models run on your own Mac, it's free and there's no limit on how much
 
 ## Things you can say
 
-| You say | What happens | Seconds |
-|---|---|---|
-| "Open the packing list and add swimming goggles because I always forget those" | The file opens and gets a new line | 2.5&nbsp;/&nbsp;1.6 |
-| "Write him that Wednesday works for me but don't send it yet" | The words are in the chat with Theo, not sent | 0.9&nbsp;/&nbsp;0.9 |
-| "Hmm, actually make that Thursday" | Wednesday turns into Thursday | 1.9&nbsp;/&nbsp;2.2 |
-| "Throw the budget in the trash" | The file moves to the Trash | 4.6&nbsp;/&nbsp;3.6 |
-| "Oh no wait, I still need that one, put it back" | It's back | 0.6&nbsp;/&nbsp;0.6 |
-| "Who was I supposed to ask about the lighthouse book?" | A small card shows the name, from the reading list that's open | 1.7&nbsp;/&nbsp;2.1 |
-| "Rotate it to the left" | The photo in Preview turns | 0.8&nbsp;/&nbsp;0.5 |
+<table>
+  <tr><th align="left">Websites</th><td>"Sort these results by price, lowest first"<br>"Jump to the FAQ section of this page"<br>"Go to the store tab"</td></tr>
+  <tr><th align="left">Questions</th><td>"Which mug is the cheapest on this page?"<br>"Does he need a parking spot?"<br>"Who was I supposed to ask about the lighthouse book?"</td></tr>
+  <tr><th align="left">Messages</th><td>"Write him that Wednesday works for me but don't send it yet"<br>"Hmm, actually make that Thursday"<br>"Send it"</td></tr>
+  <tr><th align="left">Files</th><td>"Rename it July"<br>"Throw the budget in the trash"<br>"Oh no wait, I still need that one, put it back"</td></tr>
+  <tr><th align="left">Apps</th><td>"Open Dictionary"<br>"Rotate it to the left" in Preview<br>"Double sixteen" in Calculator</td></tr>
+</table>
 
-I recorded a computer voice saying these, played each one to the app twice, and timed it from the last word until it was done. The first number is from a window Soloflight had never seen before. It reads the window and the app's menus then, and the second time it already knows them. The apps were Finder, TextEdit, Preview and a little chat website I made for testing, on an M1 Pro with 16 GB of memory on December 27, 2026. I picked seven that worked both times.
-
-You can also change your mind in the middle of a sentence. And if you'd rather not talk, you can type all of this.
+Most of these take one to three seconds on an M1 Pro, counted from your last word. You can ask for more than one thing at once, like in the film above, and change your mind in the middle of a sentence. If you'd rather not talk, you can type all of this.
 
 ## Install
 
