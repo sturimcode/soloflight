@@ -10,8 +10,8 @@ Since the models run on your own Mac, it's free and there's no limit on how much
 <p align="center"><a href="https://github.com/sturimcode/soloflight/releases/latest/download/Soloflight.dmg"><img src="download.svg" width="220" height="48" alt="Download for Mac"></a></p>
 <p align="center"><sub>Needs an Apple silicon Mac with 16 GB of memory, 4.5 GB of free space and macOS 26 or later. <a href="#install">How to install it</a></sub></p>
 
-<p align="center"><img src="demo.gif" width="760" alt="A folder with trip files is open. The packing list opens in TextEdit and swimming goggles appears as a new line. A moment later the line changes to two pairs of swimming goggles."></p>
-<p align="center"><sub>Recorded in real time and in one take, on an M1 Pro MacBook Pro with Wi-Fi off</sub></p>
+<p align="center"><picture><source media="(prefers-reduced-motion: reduce)" srcset="demo-still.webp"><img src="demo.webp" width="760" alt="Five requests to Soloflight, one after the other. It turns a photo to the left, writes a message without sending it, changes Wednesday to Thursday in that message, looks up in a reading list who to ask about a book, and makes a new folder called Norway."></picture></p>
+<p align="center"><sub>Animated at the speed we measured on an M1 Pro MacBook Pro with 16 GB of memory</sub></p>
 
 ## Things you can say
 
@@ -23,7 +23,7 @@ Since the models run on your own Mac, it's free and there's no limit on how much
   <tr><th align="left">Apps</th><td>"Open Dictionary"<br>"Rotate it to the left" in Preview<br>"Double sixteen" in Calculator</td></tr>
 </table>
 
-Most of these take one to three seconds on an M1 Pro. You can ask for more than one thing at once, like in the film above, and change your mind in the middle of a sentence. If you'd rather not talk, you can type all of this.
+Most of these take one to three seconds on an M1 Pro. You can ask for more than one thing at once, like "Open the packing list and add swimming goggles," and change your mind in the middle of a sentence. If you'd rather not talk, you can type all of this.
 
 ## Install
 
