@@ -23,7 +23,7 @@ Since the models run on your own Mac, it's free and there's no limit on how much
   <tr><th align="left">Apps</th><td>"Open Dictionary"<br>"Rotate it to the left" in Preview<br>"Double sixteen" in Calculator</td></tr>
 </table>
 
-Most of these take one to three seconds on an M1 Pro, counted from your last word. You can ask for more than one thing at once, like in the film above, and change your mind in the middle of a sentence. If you'd rather not talk, you can type all of this.
+Most of these take one to three seconds on an M1 Pro. You can ask for more than one thing at once, like in the film above, and change your mind in the middle of a sentence. If you'd rather not talk, you can type all of this.
 
 ## Install
 
