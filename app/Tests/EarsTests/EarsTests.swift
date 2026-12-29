@@ -7,7 +7,7 @@ import Testing
 
 @Suite struct EarsTests {
     /// A motor and the rush of air around it. Both are loud enough for a peak alone to count as speech.
-    private func fan(_ seconds: Double) -> [Float] {
+    func fan(_ seconds: Double) -> [Float] {
         var seed: UInt32 = 1
         return (0..<Int(seconds * Sound.rate)).map { i in
             seed = seed &* 1664525 &+ 1013904223

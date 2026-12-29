@@ -203,6 +203,7 @@ public actor Session {
             case .started(let asked, let at): events.yield(.started(asked: asked, at: at))
             case .noSound(let name): input.withLock { if $0.ready { tell(.noSound(name)) } }
             case .silent(let kind, let seconds, let builtIn): events.yield(.silent(kind, after: seconds, builtIn: builtIn))
+            case .echo(let line): events.yield(.note("\(.plain(line))"))
             case .firstHearing(let seconds): events.yield(.firstHearing(seconds))
             case .open(let isOpen):
                 input.withLock { if $0.ready { tell(.listening(isOpen)) } }

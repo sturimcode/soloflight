@@ -3,13 +3,16 @@ import CoreAudio
 import Synchronization
 
 /// Takes sound from the microphone in pieces of about 10 ms, at 16,000 samples a second.
-final class Microphone: @unchecked Sendable {
+final class Microphone: SoundSource, @unchecked Sendable {
     /// Sound on its way from the audio thread, which may never wait for anything.
     final class Ring: Sendable {
         private static let size = 1 << 17
         nonisolated(unsafe) private let store = UnsafeMutablePointer<Float>.allocate(capacity: size)
         private let written = Atomic<Int>(0), taken = Atomic<Int>(0)
         private let first = Atomic<UInt64>(0)
+        let renderStatus = Atomic<OSStatus>(noErr)
+        let switching = Atomic(false)
+        nonisolated(unsafe) private var normalChannels = 0  // Only the audio thread writes this.
 
         init() { store.initialize(repeating: 0, count: Self.size) }
         deinit { store.deallocate() }
@@ -36,6 +39,11 @@ final class Microphone: @unchecked Sendable {
         /// The first two inputs in one, because someone may have their microphone in the second. What comes after those is often what the Mac itself is playing.
         func write(_ list: UnsafePointer<AudioBufferList>) {
             let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: list))
+            // Creating the voice unit adds channels and makes the running plain input 25 dB quieter.
+            var supplied = 0
+            for i in 0..<buffers.count { supplied += Int(buffers[i].mNumberChannels) }
+            if normalChannels == 0 || !switching.load(ordering: .acquiring) { normalChannels = supplied }
+            let gain: Float = supplied > normalChannels ? 17.782794 : 1
             let at = written.load(ordering: .relaxed)
             // Never write over samples still being read, even when the other thread falls behind.
             let room = Self.size - (at - taken.load(ordering: .acquiring))
@@ -48,7 +56,7 @@ final class Microphone: @unchecked Sendable {
                     for j in 0..<frames {
                         let index = (at + j) & (Self.size - 1)
                         let sample = from[j * stride], second = channels == 0 && stride > 1 ? from[j * stride + 1] : 0
-                        store[index] = (j < count ? store[index] : 0) + (sample.isFinite ? sample : 0) + (second.isFinite ? second : 0)
+                        store[index] = (j < count ? store[index] : 0) + gain * ((sample.isFinite ? sample : 0) + (second.isFinite ? second : 0))
                     }
                     count = max(count, frames)
                 }
@@ -60,7 +68,9 @@ final class Microphone: @unchecked Sendable {
         }
 
         func take() -> [Float] {
-            let end = written.load(ordering: .acquiring), start = taken.load(ordering: .relaxed)
+            let start = taken.load(ordering: .relaxed)
+            // Feed the converter in small pieces even after a long wait for the voice unit.
+            let end = min(written.load(ordering: .acquiring), start + (switching.load(ordering: .relaxed) ? 1024 : Self.size))
             defer { taken.store(end, ordering: .releasing) }
             return (start..<end).map { store[$0 & (Self.size - 1)] }
         }
@@ -90,11 +100,10 @@ final class Microphone: @unchecked Sendable {
             return noErr
         }
 
-        mutating func watch(_ object: AudioObjectID, _ property: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) throws -> AudioObjectPropertyAddress {
-            var address = AudioObjectPropertyAddress(mSelector: property, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+        mutating func watch(_ object: AudioObjectID, _ property: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal, element: UInt32 = kAudioObjectPropertyElementMain) throws {
+            var address = AudioObjectPropertyAddress(mSelector: property, mScope: scope, mElement: element)
             guard AudioObjectAddPropertyListener(object, &address, Self.changed, context) == noErr else { throw CocoaError(.featureUnsupported) }
             watches.append((object, address))
-            return address
         }
 
         func remove() {
@@ -127,18 +136,46 @@ final class Microphone: @unchecked Sendable {
         }
     }
 
+    private struct Pair: Hashable { let input: AudioDeviceID, output: AudioDeviceID }
+    private static let failed = Mutex(Set<Pair>())
+    private let devices: any Devices
+    private let now: @Sendable () -> ContinuousClock.Instant
+    private let tell: @Sendable (Ears.News) -> Void
+    private let quiet = Atomic<Bool>(true)
+    private let (pieces, out) = MicrophoneStream.makeStream()
+    private let cancelled = Atomic(false)
+    private let capturing = DispatchGroup()
+
+    // Keep reading during setup. Only forward an input that was already being heard.
+    private let delivery = DispatchQueue(label: "plain microphone", qos: .userInteractive)
+    private var previous: (source: Source, first: FirstSound)?
+
+    private func drainPlain() {
+        while let piece = previous?.source.take() {
+            if previous?.first.winner != nil { out.yield((piece, false)) }
+        }
+    }
+
+    func heard(_ sound: Sound, through used: Double = 0) {
+        // Once the app has acted on the last words, nobody has to pause first. Words and sound don't end at exactly the same moment.
+        quiet.store(sound.voice.map { sound.now >= $0 + 0.6 || used > 0 && $0 < used + 0.3 } ?? true, ordering: .relaxed)
+    }
+
     /// Everything below is only used on this queue.
     static let queue = DispatchQueue(label: "microphone", qos: .userInteractive)
     private var sources: [Source] = []
-    private var changes: Listener?
+    private var changes: Listener?, speakers: Listener?
+    private var echo: (pair: Pair, began: ContinuousClock.Instant)?
+    private var check: ContinuousClock.Instant?, switchBy: ContinuousClock.Instant?
+    private var quietOutput: AudioDeviceID?, talked = false
+    private var timer: DispatchSourceTimer?, forwarding: DispatchSourceTimer?
     private var first: FirstSound?
     private var silent: Ears.InputKind?
-    private var timer: DispatchSourceTimer?
-    private var out: AsyncStream<[Float]>.Continuation?
     private var wait = Wait()
-    private let tell: @Sendable (Ears.News) -> Void
 
-    init(tell: @escaping @Sendable (Ears.News) -> Void) { self.tell = tell }
+    init(devices: any Devices = Mac(), now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }, tell: @escaping @Sendable (Ears.News) -> Void) {
+        (self.devices, self.now, self.tell) = (devices, now, tell)
+    }
 
     /// Asks the person the first time.
     static func isAllowed() async -> Bool {
@@ -150,38 +187,33 @@ final class Microphone: @unchecked Sendable {
     }
 
     /// Everything from now until `stop`. Ends sooner when there is no microphone, or when it goes away and no other one takes its place.
-    func start() -> AsyncStream<[Float]> {
-        let (stream, out) = AsyncStream<[Float]>.makeStream()
+    func start() -> MicrophoneStream {
         Self.queue.async { [self] in
-            self.out = out
-            wait = Wait()
-            connect()
+            timer = everyBlock(on: Self.queue) { [weak self] in self?.read() }
+            changed()
         }
-        return stream
+        return pieces
+    }
+
+    private func everyBlock(on queue: DispatchQueue, _ action: @escaping @Sendable () -> Void) -> DispatchSourceTimer {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(10), leeway: .milliseconds(2))
+        timer.setEventHandler(handler: action)
+        timer.resume()
+        return timer
     }
 
     /// A headset that has just been put on can take a moment before it gives any sound.
-    private func connect() {
-        guard let out, sources.isEmpty else { return }
+    private func connect(_ keep: AudioDeviceID? = nil) {
+        guard !cancelled.load(ordering: .acquiring), sources.isEmpty else { return }
         do {
-            // Watch before reading. A change of default matters even after the built-in input has taken over.
-            changes = Listener { [weak self] in self?.changed() }
-            let system = AudioObjectID(kAudioObjectSystemObject)
-            var source = try changes!.watch(system, kAudioHardwarePropertyDefaultInputDevice)
-            var device = AudioDeviceID(kAudioObjectUnknown), size = UInt32(MemoryLayout<AudioDeviceID>.size)
-            guard AudioObjectGetPropertyData(system, &source, 0, nil, &size, &device) == noErr, device != kAudioObjectUnknown else { throw CocoaError(.featureUnsupported) }
-            let chosen = try open(device)
-            sources = [chosen]
-            let began = chosen.wait.began
-            first = FirstSound(chosen: device, began: began)
-            let timer = DispatchSource.makeTimerSource(queue: Self.queue)
-            timer.schedule(deadline: .now(), repeating: .milliseconds(10), leeway: .milliseconds(2))
-            timer.setEventHandler { [weak self] in
-                guard let self, first?.began == began else { return }
-                read(out)
-            }
-            timer.resume()
-            self.timer = timer
+            if keep == nil { changes = Listener { [weak self] in self?.changed() } }
+            let device = try keep ?? devices.input(watching: &changes!)
+            // An external microphone must prove it works before we spend its fallback time on the voice unit.
+            if keep != nil || devices.kind(device) == .builtIn { playback(opening: device) }
+            guard !cancelled.load(ordering: .acquiring) else { return }
+            if sources.isEmpty { sources = [try open(device)] }
+            first = FirstSound(chosen: device, began: sources[0].wait.began)
         } catch {
             letGo()
             guard .now < wait.until else { return out.finish() }
@@ -189,96 +221,208 @@ final class Microphone: @unchecked Sendable {
         }
     }
 
-    private func changed() {
-        letGo()
-        out?.yield([])  // Until there is sound again nobody is heard.
-        wait = Wait()
-        connect()
+    private var canSwitch: Bool { quiet.load(ordering: .relaxed) || switchBy.map { now() >= $0 } == true }
+
+    private func busy(_ device: AudioDeviceID, scope: AudioObjectPropertyScope = kAudioDevicePropertyScopeInput) -> Bool {
+        let input = scope == kAudioDevicePropertyScopeInput
+        if devices.running(device) == false { return false }
+        return (try? devices.processes.contains { process in
+            guard try (input ? process.isRunningInput : process.isRunningOutput), try process.pid != getpid() else { return false }
+            // CoreSpeech only listens along for "Hey Siri". Nobody hears what it records.
+            if (try? process.bundleID) == "com.apple.CoreSpeech" { return false }
+            let data = try process.propertyData(address: PropertyAddress(kAudioProcessPropertyDevices, scope: scope))
+            return data.withUnsafeBytes { bytes in
+                (0..<(bytes.count / 4)).contains { bytes.loadUnaligned(fromByteOffset: $0 * 4, as: AudioDeviceID.self) == device }
+            }
+        }) ?? input
     }
 
-    private func open(_ device: AudioDeviceID, alongside chosen: Ring? = nil) throws -> Source {
-        let ring = Ring()
-        var listener = Listener { [weak self] in self?.changed() }
-        var id: AudioDeviceIOProcID?
-        func close() {
-            if let id {
-                AudioDeviceStop(device, id)
-                AudioDeviceDestroyIOProcID(device, id)
-            }
-            listener.remove()
+    private func playback(opening: AudioDeviceID? = nil) {
+        guard !cancelled.load(ordering: .acquiring), sources.count <= 1, let input = opening ?? sources.first?.device else { return }
+        speakers?.remove()
+        speakers = Listener { [weak self] in self?.playback() }
+        let output = devices.output(watching: &speakers!, routeOnly: echo != nil)
+        if let echo {
+            if output?.id != echo.pair.output || output?.onEars == true { changed(input) }
+            return
         }
-        var opened = false
-        defer { if !opened { close() } }
-        _ = try listener.watch(device, kAudioDevicePropertyDeviceIsAlive)
-        _ = try listener.watch(device, kAudioDevicePropertyNominalSampleRate)
-        var size: UInt32 = 0
+        let wasQuiet = check == nil ? quiet.load(ordering: .relaxed) : quietOutput != nil
+        (check, quietOutput) = (nil, nil)
+        guard let output, output.audible else { switchBy = nil; return }
+        let pair = Pair(input: input, output: output.id)
+        guard !Self.failed.withLock({ $0.contains(pair) }) else { switchBy = nil; return }
+        check = now() + .milliseconds(500)
+        talked = !quiet.load(ordering: .relaxed)
+        let playing = busy(output.id, scope: kAudioDevicePropertyScopeOutput)
+        if !playing, quiet.load(ordering: .relaxed) { quietOutput = output.id }
+        guard playing, !busy(input) else { switchBy = nil; return }
+        if first?.winner != nil, wasQuiet { return changed(input) }
+        if first?.winner != nil, !canSwitch {
+            switchBy = switchBy ?? now() + .milliseconds(3500)
+            return
+        }
+        switchBy = nil
+        echo = (pair, now())
+        if let first {
+            let plain = sources.removeLast()
+            plain.ring.switching.store(true, ordering: .releasing)
+            delivery.sync { previous = (plain, first) }
+            forwarding = everyBlock(on: delivery) { [weak self] in self?.drainPlain() }
+            self.first = FirstSound(chosen: input, began: first.began)
+        }
+        do { sources = [try open(input, removing: output.id)] }
+        catch { failed("status \((error as NSError).code)") }
+    }
 
-        // The first two channels can belong to different streams. Check the format the callback gets for each one.
-        var inputs = try listener.watch(device, kAudioDevicePropertyStreams, kAudioDevicePropertyScopeInput)
-        guard AudioObjectGetPropertyDataSize(device, &inputs, 0, nil, &size) == noErr, size > 0 else { throw CocoaError(.featureUnsupported) }
-        var streams = [AudioStreamID](repeating: 0, count: Int(size) / MemoryLayout<AudioStreamID>.stride)
-        guard AudioObjectGetPropertyData(device, &inputs, 0, nil, &size, &streams) == noErr else { throw CocoaError(.featureUnsupported) }
+    private func failed(_ reason: String) {
+        guard let echo, !cancelled.load(ordering: .acquiring) else { return }
+        _ = Self.failed.withLock { $0.insert(echo.pair) }
+        let status = sources.first?.ring.renderStatus.load(ordering: .relaxed) ?? noErr
+        tell(.echo("echo removal failed, \(reason)" + (status == noErr ? "" : ", status \(status)")))
+        (self.echo, check) = (nil, nil)
+        if first != nil { changed(echo.pair.input) }
+    }
+
+    private func changed(_ keep: AudioDeviceID? = nil) {
+        if keep != nil, forwarding != nil {
+            sources.popLast()?.close()
+            guard let (plain, selection) = endForwarding() else { return }
+            plain.ring.switching.store(false, ordering: .releasing)
+            (sources, first, echo) = ([plain], selection, nil)
+            if devices.rate(plain.device) == plain.mono.sampleRate { return playback() }
+        }
+        if first != nil { out.yield(([], false)) }
+        letGo(keepListeners: keep != nil)
+        wait = Wait()
+        connect(keep)
+    }
+
+    private func open(_ device: AudioDeviceID, removing output: AudioDeviceID? = nil, alongside chosen: Ring? = nil) throws -> Source {
+        let ring = Ring()
+        var listener = Listener { [weak self] in
+            // Channel changes from the voice unit can arrive after disposal. The ring already handles them.
+            guard let self, echo == nil, let source = sources.first(where: { $0.ring === ring }) else { return }
+            if devices.rate(device) != source.mono.sampleRate { changed() }
+        }
+        let capture: Capture
+        do { capture = try devices.open(device, removing: output, into: ring, alongside: chosen, watching: &listener) }
+        catch { listener.remove(); throw error }
+        let active = capturing
+        var running = false
+        func close() {
+            if running { capture.stop() }
+            active.leave()
+            listener.remove()
+            capture.close()
+        }
+        active.enter()
+        defer { if !running { close() } }
+        guard !cancelled.load(ordering: .acquiring) else { throw CancellationError() }
+        try capture.start()
+        running = true
+        let started = now()
+        if chosen == nil { tell(.started(asked: wait.began, at: started)) }
+        guard capture.rate > 0, let mono = AVAudioFormat(standardFormatWithSampleRate: capture.rate, channels: 1),
+              let wanted = AVAudioFormat(standardFormatWithSampleRate: Sound.rate, channels: 1),
+              let converter = AVAudioConverter(from: mono, to: wanted) else { close(); throw CocoaError(.featureUnsupported) }
+        return Source(device: device, ring: ring, converter: converter, mono: mono, wanted: wanted, wait: Wait(from: started), close: close)
+    }
+
+    // The first two channels can belong to different streams.
+    static func format(_ hardware: AudioHardwareDevice, watch: (AudioStreamID) throws -> Void = { _ in }) throws -> (rate: Double, outputs: Int) {
+        let streams = try hardware.streams, inputs = try streams.filter { try $0.direction == .input }
+        guard try hardware.isAlive, !inputs.isEmpty else { throw CocoaError(.featureUnsupported) }
         var rate = 0.0
-        for stream in streams.prefix(2) {
-            var input = try listener.watch(stream, kAudioStreamPropertyVirtualFormat)
-            var format = AudioStreamBasicDescription()
-            size = UInt32(MemoryLayout.size(ofValue: format))
-            guard AudioObjectGetPropertyData(stream, &input, 0, nil, &size, &format) == noErr, format.mSampleRate > 0, format.mChannelsPerFrame > 0,
+        for stream in inputs.prefix(2) {
+            try watch(stream.id)
+            let format = try stream.virtualFormat
+            guard format.mSampleRate > 0, format.mChannelsPerFrame > 0,
                   format.mFormatID == kAudioFormatLinearPCM, format.mFormatFlags & kAudioFormatFlagIsFloat != 0, format.mBitsPerChannel == 32,
                   rate == 0 || rate == format.mSampleRate else { throw CocoaError(.featureUnsupported) }
             rate = format.mSampleRate
             if format.mChannelsPerFrame > 1 { break }
         }
-
-        // A nil queue lets the audio thread write straight into the ring.
-        guard AudioDeviceCreateIOProcIDWithBlock(&id, device, nil, ring.receive) == noErr, let id else { throw CocoaError(.featureUnsupported) }
-        Self.disableOutputs(on: device, for: id)
-        if let chosen { chosen.compare(); ring.compare() }
-        guard AudioDeviceStart(device, id) == noErr else { throw CocoaError(.featureUnsupported) }
-        let started = ContinuousClock.now
-        if chosen == nil { tell(.started(asked: wait.began, at: started)) }
-        guard let mono = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
-              let wanted = AVAudioFormat(standardFormatWithSampleRate: Sound.rate, channels: 1),
-              let converter = AVAudioConverter(from: mono, to: wanted) else { throw CocoaError(.featureUnsupported) }
-        opened = true
-        return Source(device: device, ring: ring, converter: converter, mono: mono, wanted: wanted, wait: Wait(from: started), close: close)
+        return (rate, streams.count - inputs.count)
     }
 
-    private func read(_ out: AsyncStream<[Float]>.Continuation) {
-        guard var first else { return }
+    static func plain(_ device: AudioDeviceID, ring: Ring, alongside chosen: Ring?, watching listener: inout Listener) throws -> Capture {
+        let hardware = AudioHardwareDevice(id: device)
+        try listener.watch(device, kAudioDevicePropertyDeviceIsAlive)
+        try listener.watch(device, kAudioDevicePropertyNominalSampleRate)
+        try listener.watch(device, kAudioDevicePropertyStreams, kAudioDevicePropertyScopeInput)
+        let (rate, outputs) = try format(hardware) { try listener.watch($0, kAudioStreamPropertyVirtualFormat) }
+        // A nil queue lets the audio thread write straight into the ring.
+        var id: AudioDeviceIOProcID?
+        guard AudioDeviceCreateIOProcIDWithBlock(&id, device, nil, ring.receive) == noErr, let id else { throw CocoaError(.featureUnsupported) }
+        // A headset can be a speaker too. Turn off its outputs for this callback alone.
+        if outputs > 0 {
+            let address = PropertyAddress(kAudioDevicePropertyIOProcStreamUsage, scope: kAudioDevicePropertyScopeOutput)
+            try? hardware.setPropertyData(address: address, data: unusedOutputs(outputs, for: id))
+        }
+        if let chosen { chosen.compare(); ring.compare() }
+        return Capture(rate: rate, start: { try hardware.start(IOProcID: id) }, stop: { try? hardware.stop(IOProcID: id) },
+                       close: { AudioDeviceDestroyIOProcID(device, id) })
+    }
+
+    func read() {
+        if switchBy != nil, canSwitch { playback() }
+        // Look again as soon as they have stopped talking, so that what they asked for can't start to play in between.
+        if let check, now() >= check || talked && quiet.load(ordering: .relaxed) {
+            (self.check, talked) = (now() + .milliseconds(500), false)
+            if let input = echo?.pair.input, busy(input) { return changed(input) }
+            if echo == nil { playback() }
+        }
+        guard !cancelled.load(ordering: .acquiring), var first else { return }
         if sources.count == 2, sources[1].ring.firstSound < sources[0].ring.firstSound { sources.swapAt(0, 1) }
         var i = 0
         while i < sources.count {
             if let piece = sources[i].take() {
                 if let sound = first.take(piece, from: sources[i].device) {
-                    out.yield(sound)
-                    if self.first?.winner == nil {
-                        self.first = first
+                    let selecting = self.first?.winner == nil
+                    if selecting, echo == nil {
                         report(first)
                         if sources.count == 2 { sources.remove(at: 1 - i).close() }
+                        playback(opening: first.winner)
+                        if echo != nil { return }
+                    }
+                    if selecting { self.first = first }
+                    // After an alert the speakers can still be running. Check before passing on a new narrator.
+                    if let output = quietOutput, !quiet.load(ordering: .relaxed) || busy(output, scope: kAudioDevicePropertyScopeOutput) {
+                        playback()
+                        if echo != nil { return }
+                    }
+                    let old = forwarding == nil ? nil : endForwarding()
+                    out.yield((sound, echo != nil))
+                    if selecting, let echo {
+                        let ms = Int((now() - echo.began) / .milliseconds(1))
+                        let action = old == nil ? "echo removal on" : "switched to echo removal"
+                        tell(.echo("\(action), first sound after \(ms) ms"))
+                        old?.source.close()
                     }
                     return
                 }
             } else if .now >= sources[i].wait.until {
                 // A device can go away without saying so. The other one can still give sound.
+                if echo != nil { return failed("input stopped") }
                 sources.remove(at: i).close()
                 continue
             }
             i += 1
         }
-        guard !sources.isEmpty else {
-            letGo()
-            return out.finish()
+        if echo != nil {
+            if first.winner == nil, let started = sources.first?.wait.began, now() >= started + .milliseconds(1500) { failed("no sound in 1.5 s") }
+            return
         }
+        guard !sources.isEmpty else { letGo(); return out.finish() }
         guard first.winner == nil else { return }
-        let chosen = first.chosen, now = ContinuousClock.now
+        let chosen = first.chosen, now = now()
         if let device = first.fallback(at: now, {
-            silent = Self.kind(of: chosen)
-            return silent == .builtIn ? nil : Self.builtIn()
+            silent = devices.kind(chosen)
+            return silent == .builtIn ? nil : devices.builtIn()
         }), let other = try? open(device, alongside: sources[0].ring) {
             sources.append(other)
         }
-        if first.warn(at: now) { tell(.noSound(Self.name(of: chosen))) }
+        if first.warn(at: now) { tell(.noSound(try? AudioHardwareDevice(id: chosen).name)) }
         self.first = first
     }
 
@@ -289,48 +433,6 @@ final class Microphone: @unchecked Sendable {
         self.silent = nil
     }
 
-    private static func kind(of device: AudioDeviceID) -> Ears.InputKind {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var transport: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
-        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr else { return .other }
-        switch transport {
-        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return .bluetooth
-        case kAudioDeviceTransportTypeUSB: return .usb
-        case kAudioDeviceTransportTypeBuiltIn: return .builtIn
-        case kAudioDeviceTransportTypeVirtual: return .virtual
-        default: return .other
-        }
-    }
-
-    private static func builtIn() -> AudioDeviceID? {
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0 else { return nil }
-        var devices = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.stride)
-        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &devices) == noErr else { return nil }
-        var inputs = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
-        return devices.first { kind(of: $0) == .builtIn && AudioObjectGetPropertyDataSize($0, &inputs, 0, nil, &size) == noErr && size > 0 }
-    }
-
-    private static func name(of device: AudioDeviceID) -> String? {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var name: Unmanaged<CFString>?
-        var size = UInt32(MemoryLayout.size(ofValue: name))
-        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &name) == noErr else { return nil }
-        return name?.takeRetainedValue() as String?
-    }
-
-    /// A headset can be a speaker too. Turn off its outputs for this callback alone. Even where that isn't supported the system supplies zeroed buffers.
-    private static func disableOutputs(on device: AudioDeviceID, for id: AudioDeviceIOProcID) {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr, size > 0 else { return }
-        address.mSelector = kAudioDevicePropertyIOProcStreamUsage
-        let usage = unusedOutputs(Int(size) / MemoryLayout<AudioStreamID>.stride, for: id)
-        usage.withUnsafeBytes { _ = AudioObjectSetPropertyData(device, &address, 0, nil, UInt32($0.count), $0.baseAddress!) }
-    }
-
     /// The structure has room for one switch. All other streams need a switch of their own after it.
     static func unusedOutputs(_ count: Int, for id: AudioDeviceIOProcID) -> Data {
         let usage = AudioHardwareIOProcStreamUsage(mIOProc: unsafeBitCast(id, to: UnsafeMutableRawPointer.self), mNumberStreams: UInt32(count), mStreamIsOn: 0)
@@ -339,15 +441,26 @@ final class Microphone: @unchecked Sendable {
         return data
     }
 
-    private func letGo() {
-        timer?.cancel()
-        timer = nil
+    private func endForwarding() -> (source: Source, first: FirstSound)? {
+        forwarding?.cancel()
+        forwarding = nil
+        return delivery.sync {
+            drainPlain()
+            defer { previous = nil }
+            return previous
+        }
+    }
+
+    private func letGo(keepListeners: Bool = false) {
         if let first { report(first) }
-        first = nil
+        endForwarding()?.source.close()
+        (first, switchBy, echo, check, quietOutput) = (nil, nil, nil, nil, nil)
         for source in sources { source.close() }
         sources = []
+        if keepListeners { return }
+        speakers?.remove()
         changes?.remove()
-        changes = nil
+        (speakers, changes) = (nil, nil)
     }
 
     static func convert(_ sound: [Float], _ converter: AVAudioConverter, _ from: AVAudioFormat, _ to: AVAudioFormat) -> [Float]? {
@@ -366,10 +479,13 @@ final class Microphone: @unchecked Sendable {
     }
 
     func stop() {
-        Self.queue.sync {
-            letGo()
-            out?.finish()
-            out = nil
-        }
+        guard !cancelled.exchange(true, ordering: .acquiringAndReleasing) else { return }
+        delivery.sync { drainPlain(); out.finish() }
+        delivery.async { [self] in previous?.source.close(); previous = nil }
+        Self.queue.async { [self] in timer?.cancel(); letGo() }
+    }
+
+    func waitForStop() async {
+        await withCheckedContinuation { done in capturing.notify(queue: .global()) { done.resume() } }
     }
 }

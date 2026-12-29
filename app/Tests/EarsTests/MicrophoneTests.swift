@@ -9,14 +9,16 @@ import Testing
         let calls = Mutex<[String]>([])
         let pieces: [[Float]]
         init(_ pieces: [[Float]] = [[Float](repeating: 0.5, count: 1600)]) { self.pieces = pieces }
-        func start() -> AsyncStream<[Float]> {
+        func start() -> MicrophoneStream {
             calls.withLock { $0.append("start") }
             return AsyncStream {
-                for piece in pieces { $0.yield(piece) }
+                for piece in pieces { $0.yield((piece, false)) }
                 $0.finish()
             }
         }
         func stop() { calls.withLock { $0.append("stop") } }
+        func waitForStop() async {}
+        func heard(_ sound: Sound, through used: Double) {}
     }
 
     @Test func aSecondStartCanOverlapPermissionButNoSoundGetsThroughANo() async {

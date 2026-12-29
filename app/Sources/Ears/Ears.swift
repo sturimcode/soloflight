@@ -2,12 +2,15 @@ import Core
 import FluidAudio
 import Foundation
 
-protocol SoundSource: AnyObject, Sendable {
-    func start() -> AsyncStream<[Float]>
-    func stop()
-}
+typealias MicrophoneStream = AsyncStream<([Float], Bool)>
 
-extension Microphone: SoundSource {}
+protocol SoundSource: AnyObject, Sendable {
+    func start() -> MicrophoneStream
+    func stop()
+    func waitForStop() async
+    /// What was heard so far, and until when the words have been dealt with.
+    func heard(_ sound: Sound, through used: Double)
+}
 
 /// Listens, turns speech into words, and says how long it has been quiet.
 ///
@@ -21,6 +24,7 @@ public actor Ears {
         case started(asked: ContinuousClock.Instant, at: ContinuousClock.Instant)
         case noSound(String?)
         case silent(InputKind, after: Double, builtIn: Bool)
+        case echo(String)
         case firstHearing(Double)
         /// Whether sound is coming in. A headset can take a few seconds to switch on, and nobody hears what is said before.
         case open(Bool)
@@ -118,24 +122,28 @@ public actor Ears {
         guard wish == self.wish, wish != finished, microphone === new else { return }
         wasAllowed = isAllowed
         guard isAllowed else {
-            if pieces != nil { new.stop() }
+            if pieces != nil { new.stop(); await new.waitForStop() }
             return tell(.trouble(.noMicrophone))
         }
         await listen(to: pieces ?? new.start(), from: time)
         if microphone === new, !isLast { new.stop() }
+        await new.waitForStop()
         // Nobody closed it, so there is no microphone, or it went away.
         if wish == self.wish, !isLast { tell(.trouble(.micBusy)) }
     }
 
     /// Every start and every stop has a number of its own, and the newest one counts.
-    public func close(_ wish: Int) {
+    public func close(_ wish: Int) async {
         guard wish > self.wish else { return }
         self.wish = wish
         // A hearing that is still going on is about something nobody wants any more.
         (turn, isListening) = (turn + 1, false)
-        microphone?.stop()
+        let closing = microphone
+        closing?.stop()
+        endEcho()
         microphone = nil
         tell(.level(0))
+        await closing?.waitForStop()
     }
 
     /// Nothing more will be said. Hears what is left right away instead of waiting for a silence.
@@ -153,21 +161,27 @@ public actor Ears {
 
     /// Listens to sound from anywhere, as long as it comes at 16,000 samples a second. Recordings go through here too.
     public func listen(to pieces: AsyncStream<[Float]>, from time: Double = 0, waits: Bool = false) async {
+        await listen(to: pieces.map { ($0, false) }, from: time, waits: waits)
+    }
+
+    private func listen(to pieces: some AsyncSequence<([Float], Bool), Never>, from time: Double, waits: Bool = false) async {
         turn += 1
         let turn = turn
         (isListening, isFirst) = (true, true)
-        defer { if turn == self.turn { isListening = false } }
+        defer { if turn == self.turn { isListening = false; endEcho() } }
         (sound, heard, kept, before, asked, used, hearing, isLast) = (Sound(from: time), Hearing(), [], [], time, time, nil, false)
         var isOpen = false
-        for await piece in pieces {
+        for await (piece, clean) in pieces {
             guard turn == self.turn else { return }
             if piece.isEmpty {
                 if isOpen || microphone != nil { tell(.open(false)) }
+                endEcho()
                 isOpen = false
                 continue
             }
             if !isOpen { isOpen = true; tell(.open(true)) }
-            sound.add(piece)
+            sound.add(piece, clean: clean)
+            if !clean { microphone?.heard(sound, through: used) }
             tell(.level(sound.level))
             tidy()
             if hearing == nil, engine != nil, heard.isDue(in: sound, asked: asked) { hearAgain() }
@@ -194,6 +208,10 @@ public actor Ears {
     }
 
     // MARK: Hearing
+
+    private func endEcho() {
+        if let line = sound.endEcho() { tell(.echo(line)) }
+    }
 
     private func pauses() {
         for pause in heard.pauses(in: sound, asked: asked) { tell(.quiet(pause)) }
